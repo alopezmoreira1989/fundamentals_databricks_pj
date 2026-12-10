@@ -1,217 +1,212 @@
-# Fundamentals Analytics — Databricks Pipeline
+# Fundamentals Analytics — Databricks ETL Pipeline
 
-End-to-end Databricks pipeline that ingests **annual (10-K) and quarterly (10-Q)** XBRL financial filings from SEC EDGAR, fetches market data from Yahoo Finance, and serves Income Statement, Balance Sheet, Cash Flow, and derived financial metrics via direct queries on Delta tables. A public Streamlit dashboard provides read-only access without Databricks credentials.
+[![CI](https://github.com/alopezmoreira1989/fundamentals_databricks_pj/actions/workflows/ci.yml/badge.svg)](https://github.com/alopezmoreira1989/fundamentals_databricks_pj/actions/workflows/ci.yml)
 
-**Multi-market:** alongside ~2,600 US tickers (S&P 500 + Russell 3000 + favorites), the universe now includes Canadian MJDS/40-F filers (S&P/TSX Composite, gated to companies that also register with the SEC) — same SEC EDGAR ingestion, `ifrs-full`/`us-gaap` namespace detected per filer, and native-currency (USD/CAD) storage with date-anchored FX conversion for cross-currency market-cap math. See [Multi-market ticker universe](#multi-market-ticker-universe) below.
+A production-style data pipeline on **Databricks** that turns raw SEC EDGAR XBRL filings and Yahoo
+Finance market data for **~2,600 US and Canadian companies** into clean financial statements,
+139 derived metrics, intrinsic-value estimates, a no-look-ahead backtest and ML scenario forecasts.
+It runs every day as a **9-task Databricks Job** and publishes schema-checked artifacts that power
+a live stock screener.
+
+**Live app → [alopezm.xyz/apps/screener](https://alopezm.xyz/apps/screener/)** · lightweight
+companion: [Streamlit dashboard](https://alm-equity-fundamentals.streamlit.app/) (may take a few
+seconds to wake up)
+
+![Fundamentals Screener — sector distribution and screener filters over 2,640 companies](docs/images/screener.png)
+
+## At a glance
+
+| | |
+|---|---|
+| **Sources** | SEC EDGAR XBRL API (10-K, 10-Q, 40-F) · Yahoo Finance (daily prices, splits, FX) · ESMA FIRDS + ESEF filings (8-issuer European pilot) |
+| **Published data** | 2,640 companies · ~1.36M statement facts (FY2010 onward) · ~1.5M values across 139 derived metrics · ~5.8M daily prices |
+| **Platform** | Databricks (serverless) · Unity Catalog · Delta Lake · PySpark · pandas/pyarrow |
+| **Orchestration** | Databricks Jobs — 9-task DAG, daily, defined as code with Declarative Automation Bundles ([`databricks.yml`](databricks.yml)) |
+| **Data quality** | 700+ pytest tests · schema contracts on every published artifact · in-pipeline invariant, coverage and split-adjustment checks · reconciliation against each filer's own XBRL presentation linkbase |
+| **Delivery** | GitHub Actions CI · GitHub → Databricks sync via a service principal · versioned releases · automated deploy of the Django screener |
+
+## What this project demonstrates
+
+- **Medallion lakehouse on Delta + Unity Catalog** — an append-only raw layer, a cleaned and
+  deduplicated fact layer, and business-level metric tables (see [Architecture](#architecture)).
+- **Incremental, idempotent ingestion** — per-ticker freshness windows, Delta `MERGE` upserts,
+  and a parallel SEC fetcher (8 threads behind a global rate limiter, under SEC's 10 requests/s
+  fair-access limit). Re-running any step is safe.
+- **Getting the domain right, not just the plumbing:**
+  - Q4 is derived as *FY − YTD Q3*, so year-end audit adjustments land in Q4 instead of vanishing.
+  - Balance-sheet snapshots that SEC re-reports in later filings are deduplicated, keeping the
+    latest filing.
+  - Market cap is priced at each company's **fiscal** year-end, not December 31 (Apple, Microsoft
+    and Walmart all close their years in other months).
+  - Price and fundamentals are converted into one currency using the FX rate **on the figure's own
+    date** — never today's rate.
+  - The backtester evaluates every screen only on data that was public at the time (no look-ahead).
+- **Orchestration and resilience** — a fan-out/fan-in DAG where a transient failure costs one task
+  retry instead of a full rerun; `run_id` carried across tasks with task values; a Unity Catalog
+  Volume as the hand-off between export and publish; a watchdog that restarts the job if the
+  scheduler misses a day.
+- **Safety and data quality** — write guards that refuse destructive overwrites outside a
+  full-universe run, schema contracts between pipeline and apps, and post-run checks.
+- **Software engineering** — all financial logic lives once, in an installable, unit-tested Python
+  package that the notebooks, the backtester and both apps import; 13 architecture decision
+  records in [`docs/adr/`](docs/adr/).
+- **Applied ML** — LightGBM quantile regression for 5 forecast scenarios per company, a hurdle
+  model for loss-making years, walk-forward cross-validation, and quantile rearrangement.
+
+![Forecasting tab — five LightGBM quantile scenarios for revenue, with a terminal-growth convergence band](docs/images/forecast.png)
+
+## Architecture
 
 ```mermaid
-flowchart TD
-    %% ---- Config / JSON inputs (edit here) ----
-    fav[favorites.json]
-    ch[concept_hierarchy.json]
-    mh[metrics_hierarchy.json]
-    va[valuation_assumptions.json]
-    ba[backtest_archetypes.json]
-
-    subgraph CFG[Config build]
-        s02["02 tickers_master (manual)"]
-        s1["STEP 1/12 · 03 concept_hierarchy_master"]
-        s2["STEP 2/12 · 04 metrics_hierarchy_master"]
+flowchart LR
+    subgraph SRC[Sources]
+        sec[SEC EDGAR<br/>XBRL API]
+        yf[Yahoo Finance<br/>prices · splits · FX]
+        eu[ESMA FIRDS + ESEF<br/>EU pilot]
     end
 
-    subgraph ING[Ingestion]
-        s3["STEP 3/12 · 11 fetch_sec_xbrl"]
-        s3b["STEP 3b/12 · 13 fetch_dimensional_10k"]
-        s4["STEP 4/12 · 12 fetch_market_data"]
+    subgraph BRONZE[Bronze · raw]
+        raw[(financials_raw<br/>append-only audit log)]
+        px[(market_prices_daily)]
+        spl[(stock_splits)]
+        fx[(fx_rates_daily)]
     end
 
-    subgraph XF[Transformation]
-        s5["STEP 5/12 · 21 clean_and_merge"]
-        s6["STEP 6/12 · 21b derive_quarterly"]
-        s6b["STEP 6b/12 · 21e derive_fy_from_quarterly"]
-        s6c["STEP 6c/12 · 21f dedup_balance_sheet"]
-        s6d["STEP 6d/12 · 21g dedup_flow_orphans"]
-        s7["STEP 7/12 · 22 derived_metrics"]
-        s8["STEP 8/12 · 23 intrinsic_value"]
-        s8b["STEP 8b/12 · 71 run_backtest"]
+    subgraph SILVER[Silver · cleaned]
+        fin[(financials<br/>deduped · Q1–Q4 derived)]
+        cap[(market_cap_asof<br/>fiscal-close prices)]
     end
 
-    subgraph AN[Analysis / validation · read-only]
-        s9["STEP 9/12 · 31 company_analysis"]
-        s10["STEP 10/12 · 32 coverage_check"]
-        s10b["STEP 10b/12 · 34 invariants_check"]
-        s10c["STEP 10c/12 · 37 split_adjust_check"]
+    subgraph GOLD[Gold · business]
+        met[(financials_metrics<br/>139 metrics)]
+        iv[(financials_intrinsic_value)]
+        bt[(backtest_results / summary)]
+        fc[(financials_forecast)]
     end
 
-    subgraph PUB[Publish]
-        s11["STEP 11/12 · 51 export_dashboard_data"]
-        s12["STEP 12/12 · 52 publish_to_github"]
+    rel{{GitHub Release<br/>parquet + schema contract}}
+
+    subgraph APPS[Consumers]
+        dj[Django screener<br/>DuckDB over parquet]
+        st[Streamlit dashboard]
     end
 
-    %% ---- Delta tables / outputs ----
-    t_tickers[(config.tickers)]
-    t_ch[(config.concept_hierarchy)]
-    t_mh[(config.metrics_hierarchy)]
-    t_raw[(financials_raw)]
-    t_prices[(market_prices_daily)]
-    t_splits[(stock_splits)]
-    t_fin[(financials)]
-    t_capasof[(market_cap_asof)]
-    t_metrics[(financials_metrics)]
-    t_iv[(financials_intrinsic_value)]
-    t_bt[(backtest_results + backtest_summary)]
-    gh{{GitHub Release · latest}}
-
-    %% ---- Config edges ----
-    fav --> s02 --> t_tickers
-    ch --> s1 --> t_ch
-    mh --> s2 --> t_mh
-
-    %% ---- Ingestion edges ----
-    t_tickers --> s3 --> t_raw
-    s3 --> s3b --> t_raw
-    s3b --> s4
-    s4 --> t_prices
-    s4 --> t_splits
-
-    %% ---- Transformation edges ----
-    t_raw --> s5 --> t_fin
-    s5 --> s6 --> s6b --> s6c --> s6d --> t_fin
-    t_fin --> s7 --> t_metrics
-    t_prices --> s7
-    s7 --> t_capasof
-    t_metrics --> s8 --> t_iv
-    t_capasof --> s8
-    va --> s8
-    t_metrics --> s8b --> t_bt
-    t_prices --> s8b
-    ba --> s8b
-
-    %% ---- Analysis edges (sequential, read-only) ----
-    s8b --> s9 --> s10 --> s10b --> s10c
-
-    %% ---- Publish edges ----
-    s10c --> s11
-    t_metrics --> s11
-    t_iv --> s11
-    t_prices --> s11
-    t_bt --> s11
-    s11 --> s12 --> gh
+    sec --> raw
+    eu --> raw
+    yf --> px & spl & fx
+    raw --> fin
+    px --> cap
+    fx --> cap
+    fin --> met
+    cap --> met
+    met --> iv & bt & fc
+    px --> bt
+    met & iv & bt & fc & px & fx --> rel
+    rel --> dj & st
 ```
 
----
+All tables live in Unity Catalog under `main.financials` (data) and `main.config` (ticker universe,
+concept/metric hierarchies, run log). The apps never touch Databricks: they read the published
+parquet artifacts, so the live site costs no compute.
 
-## Project structure
+### The daily job
+
+```mermaid
+flowchart LR
+    pre[pipeline_pre22<br/>config · SEC + Yahoo ingest<br/>clean · merge · dedup]
+    met[pipeline_metrics<br/>22 derived metrics]
+    iv[intrinsic_value<br/>23]
+    bt[backtest<br/>71]
+    fc[forecasting<br/>24]
+    chk[analysis_and_checks<br/>31 · 32 · 34 · 37]
+    exp[export_dashboard_data<br/>51]
+    pub[publish_github<br/>52]
+    mnt[delta_maintenance<br/>OPTIMIZE · VACUUM]
+
+    pre --> met --> iv & bt & fc
+    iv & bt & fc --> chk --> exp --> pub --> mnt
+```
+
+Each box is a Databricks Job task running the notebooks in
+[`fundamentals_pipeline/90__pipelines/`](fundamentals_pipeline/90__pipelines/) (`91a`–`91j`). A
+normal run takes about 40 minutes; about once a week, when every ticker's SEC data is refreshed, it
+takes about 75. The job's topology, schedule and notifications are source-controlled in
+[`databricks.yml`](databricks.yml) and deployed only from `main`.
+
+## Incidents and what changed because of them
+
+Real failures from running this daily, and the engineering response to each:
+
+1. **A 2.5-hour single-notebook pipeline.** The whole pipeline originally ran as one notebook, so a
+   transient Spark executor loss in the metrics step forced a full 2.5–3 hour rerun. I split it
+   into the 9-task DAG above: Databricks' Repair Run now retries only the failed task, and a scoped
+   validation run dropped to about 19 minutes. The retry policy has since absorbed the same class
+   of error in production without any manual action.
+2. **A write that wiped the price table.** A write-mode mismatch between the European and US
+   price loaders shrank `market_prices_daily` to 7 tickers, and the damage cascaded into 6
+   downstream tables. Recovered with Delta `RESTORE TABLE`, then hardened with
+   [`write_safety.py`](fundamentals_pipeline/write_safety.py): destructive overwrites and orphan
+   deletes are refused unless the run provably covers the full universe, with tests locking it in.
+3. **A scheduler that stopped silently.** On Databricks Free Edition the job's schedule stayed
+   "unpaused", yet no runs started for three months — no failure, no email — and the site kept
+   serving stale data. Fixes: a GitHub Actions watchdog
+   ([`pipeline-watchdog.yml`](.github/workflows/pipeline-watchdog.yml)) that starts the job if it
+   hasn't run in 20 hours; a "Last data from … · stale" marker on the live site; daily (not
+   weekly) price refreshes; and an app-side sync that re-downloads data whenever the release is
+   newer.
+
+## Scope and limitations
+
+- **Europe is a pilot, deliberately frozen at 8 issuers.** Ingestion, admission and price loading
+  work end to end, but no reliable IFRS tag for *diluted shares outstanding* exists for most of
+  them, so market cap and valuation can't be computed safely. Rather than derive it from EPS and
+  risk wrong numbers, the gap is documented in
+  [`docs/`](docs/) (Phase 4–6 write-ups).
+- **Runs on Databricks Free Edition**, so compute is capped by an undisclosed fair-usage quota;
+  ingestion windows are tuned to keep a daily run around 40 minutes.
+- **No Spark-level CI.** The pure-Python logic is unit-tested in CI; notebooks are validated by the
+  in-pipeline checks and by runs on Databricks.
+
+## Repository map
 
 ```
 fundamentals_databricks_pj/
-│
-├── 00__config/
-│   ├── 01__tickers.py                       ← constants, table names, and XBRL maps (with kind per concept)
-│   ├── 02__tickers_master.py                ← builds main.config.tickers (S&P 500 + Russell 3000 + favorites)
-│   ├── 03__concept_hierarchy_master.py      ← builds main.config.concept_hierarchy from JSON
-│   ├── 04__metrics_hierarchy_master.py      ← builds main.config.metrics_hierarchy from JSON
-│   ├── favorites.json                       ← favorite tickers list (with optional overrides: cik, aliases)
-│   ├── concept_hierarchy.json               ← accounting concept hierarchy
-│   ├── metrics_hierarchy.json               ← derived metrics hierarchy
-│   ├── valuation_assumptions.json           ← valuation assumptions (WACC, growth, per-ticker overrides)
-│   └── backtest_archetypes.json             ← investor-archetype screens for the backtester (70__backtest)
-│
-├── fundamentals_pipeline/                   ← installable package (pip install -e .), pure-Python, unit-tested
-│   ├── valuation.py                         ← scalar reference impls (Graham, DCF, Owner Earnings, EPS CAGR)
-│   ├── periods.py                           ← Q4 = FY − YTD_Q3 period arithmetic
-│   ├── schemas.py                           ← export↔app artifact schema contract (single source of truth)
-│   ├── splits.py                            ← cumulative stock-split factor for cross-year per-share rescaling
-│   ├── backtest.py                          ← as-of (no look-ahead), predicate eval, CAGR/drawdown/vol/Sharpe
-│   ├── fx.py                                ← currency-conversion reference (date-anchored, multi-market)
-│   ├── identity.py                          ← cross-market ticker-collision guard + company-name matching
-│   └── tickers_universe.py                  ← pure parsing for non-US ticker-universe sources (e.g. TSX/XIC)
-│
-├── 10__ingestion/
-│   ├── 11__fetch_sec_xbrl.py         ← SEC EDGAR XBRL API → financials_raw (parallel + Arrow + batched)
-│   └── 12__fetch_market_data.py      ← Yahoo Finance (yfinance) → market_prices_daily, stock_splits, fx_rates_daily
-│
-├── 20__transformation/
-│   ├── 21__clean_and_merge.py        ← MERGE FY rows into financials
-│   ├── 21b__derive_quarterly.py      ← derive standalone Q1..Q4 (with Q4 = FY − YTD_Q3) → MERGE into financials
-│   ├── 21c__prune_quarterly.py       ← enforce rolling window of QUARTERLY_WINDOW (=12) quarters per ticker
-│   ├── 22__derived_metrics.py        ← FCF, margins, YoY, leverage, valuation ratios (FY only)
-│   └── 23__intrinsic_value.py        ← Graham, Graham Revised, DCF, Owner Earnings (FY + TTM)
-│
-├── 30__analysis/
-│   ├── 31__company_analysis.py       ← ad-hoc validation queries
-│   ├── 32__coverage_check.py         ← post-pipeline check: favorites coverage + ingestion failures
-│   ├── 37__split_adjust_check.py     ← post-pipeline check: stock_splits + split-adjusted cross-year metrics
-│   └── 36__run_log_report.py         ← read-only report over the pipeline_runs run-log (last N runs + trend)
-│
-├── 40__dashboards/
-│   ├── 41__dashboard_queries.py      ← SQL feeding the Databricks dashboard
-│   └── Main Dashboard.lvdash.json    ← dashboard definition (annual pages + quarterly page)
-│
-├── 50__publish/
-│   ├── 51__export_dashboard_data.py  ← slice financials + metrics + prices + backtest → /tmp/ parquet artifacts
-│   └── 52__publish_to_github.py      ← upload to GitHub Release (latest tag)
-│
-├── 60__frontends/61__streamlit/                 ← public Streamlit Cloud dashboard (see its own README)
-│
-├── 70__backtest/
-│   └── 71__run_backtest.py           ← apply archetype screens to history → backtest_results + backtest_summary
-│
-├── 90__pipelines/
-│   ├── 91__full_pipeline.py          ← Job entry point — runs the pipeline in sequence
-│   └── 93__delta_maintenance.py      ← OPTIMIZE / VACUUM (gated on run_optimization)
-│
-└── tests/                            ← pytest suite for fundamentals_pipeline + Streamlit lib helpers (repo root)
+├── fundamentals_pipeline/        installable package + Databricks notebook stages
+│   ├── *.py                      pure-Python, unit-tested logic: valuation, periods (Q4), backtest,
+│   │                             splits, fx, forecasting, schemas/artifacts, write_safety, identity
+│   ├── sources/                  European (ESEF) source adapters and concept-mapping registry
+│   ├── 00__config/               ticker universe, XBRL concept maps, hierarchies, assumptions (JSON)
+│   ├── 10__ingestion/            11 SEC XBRL · 12 Yahoo prices/splits/FX · 13 dimensional 10-K
+│   │                             · 15 SEC filing index · 16–18 European pilot
+│   ├── 20__transformation/       21–21h clean, merge, derive quarters, dedup · 22 metrics
+│   │                             · 23 intrinsic value · 24 ML forecasting
+│   ├── 30__analysis/             post-run checks: coverage, invariants, splits, reconciliation
+│   ├── 50__publish/              51 export parquet artifacts · 52 publish GitHub Release
+│   ├── 60__frontends/            61 Streamlit dashboard
+│   ├── 70__backtest/             71 archetype backtester (no look-ahead)
+│   └── 90__pipelines/            91a–91j job tasks · 91 single-notebook fallback · 93 Delta maintenance
+├── fundamentals_screener/        Django app behind the live screener (own README)
+├── tests/                        pytest suite for the package and the Streamlit helpers
+├── docs/                         ADRs and design write-ups
+├── databricks.yml                Databricks Asset Bundle: the production Job as code
+└── .github/workflows/            CI, Databricks sync, screener release, pipeline watchdog
 ```
 
-> Run the tests locally with `pip install -r requirements-dev.txt && pytest -q`. They cover the
-> pure `fundamentals_pipeline` modules and the Streamlit `lib/` masks/formatters — no Spark or
-> network needed. (`requirements.txt` stays minimal; it is the Streamlit Cloud runtime manifest.)
->
-> This tree omits `fundamentals_screener/` (the Django app, a separate consumer of the
-> published artifacts — see its own `fundamentals_screener/README.md`) and `docs/` for
-> brevity.
+Files are named `NN__name.py` so the execution order is visible from the filenames alone.
+
+**Run the tests locally:** `pip install -r requirements-dev.txt && pytest -q` (no Spark or network
+needed). The screener has its own suite: `cd fundamentals_screener && pytest -q`.
 
 ---
 
-## Pipeline flow
+# Reference documentation
 
-```
-favorites.json                edit favorite tickers (without touching Databricks)
-concept_hierarchy.json        edit accounting concept hierarchy
-metrics_hierarchy.json        edit derived metrics hierarchy
-valuation_assumptions.json    edit valuation assumptions (WACC, growth, etc.)
-      ↓
-02__tickers_master              builds main.config.tickers              (manual)
-      ↓
-03__concept_hierarchy_master    builds main.config.concept_hierarchy    (auto)
-      ↓
-04__metrics_hierarchy_master    builds main.config.metrics_hierarchy    (auto)
-      ↓
-11__fetch_sec_xbrl              SEC API → financials_raw       (10-K/10-Q + 20-F/40-F)
-      ↓
-12__fetch_market_data           Yahoo Finance → market_prices_daily, stock_splits, fx_rates_daily
-      ↓
-21__clean_and_merge             FY rows   → MERGE into financials
-21b__derive_quarterly           Q1..Q4    → MERGE into financials
-21c__prune_quarterly            keep last QUARTERLY_WINDOW Qs per ticker
-      ↓
-22__derived_metrics             margins, FCF, YoY, leverage, valuation ratios (FY only)
-      ↓
-23__intrinsic_value             Graham, Graham Revised, DCF, Owner Earnings (FY + TTM)
-      ↓
-31__company_analysis            validation queries
-      ↓
-32__coverage_check              verify favorites reached financials + metrics
-      ↓
-51__export_dashboard_data       slice + write parquet artifacts to /tmp/
-      ↓
-52__publish_to_github           upload to GitHub Release (latest tag)
-```
-
-`main.config.tickers` is rebuilt manually with `02__tickers_master` whenever you edit `favorites.json`. The hierarchies are rebuilt automatically on every run from their JSON files.
+The sections below document the pipeline in detail: configuration files, each table, the metric
+definitions and the individual checks.
 
 ---
+
+`main.config.tickers` is rebuilt manually with `02__tickers_master` whenever you edit `favorites.json`; the concept and metric hierarchies are rebuilt automatically on every run from their JSON files.
 
 ## Favorites (`favorites.json`)
 
@@ -348,7 +343,7 @@ Post-pipeline notebook (`30__analysis/32__coverage_check.py`) that verifies all 
 2. Favorites present in `financials` but missing from `financials_metrics`
 3. Tickers with ingestion failures in the latest run
 
-**Threshold:** raises `RuntimeError` (hard fail) if >5% of favorites are missing from `financials`. Otherwise warnings only. Runs as step 10/12 in `91__full_pipeline`.
+**Threshold:** raises `RuntimeError` (hard fail) if >5% of favorites are missing from `financials`. Otherwise warnings only. Runs in the `analysis_and_checks` job task (`91g`); step 10/12 in the `91__full_pipeline` fallback.
 
 ---
 
@@ -362,7 +357,7 @@ Post-pipeline notebook (`30__analysis/37__split_adjust_check.py`) that validates
 4. Net Buyback Yield % and Graham Revised MoS% **split-artifact scans** — split tickers should no longer dominate the implausible-magnitude tails
 5. **factor = 1 invariant** — each ticker's most-recent fiscal year carries no future split, so current headline valuations are provably unchanged (recomputed in SQL)
 
-**Non-raising by design:** records findings into a module-level `SPLIT_ADJUST_OK` boolean instead of asserting, so `91` can run it **inline via `%run`** (serverless-safe, no child-notebook stall) and treat a red check as non-fatal. Runs as step 10c/12 in `91__full_pipeline`, after the invariants check.
+**Non-raising by design:** records findings into a module-level `SPLIT_ADJUST_OK` boolean instead of asserting, so `91` can run it **inline via `%run`** (serverless-safe, no child-notebook stall) and treat a red check as non-fatal. Runs in the `analysis_and_checks` job task (`91g`) after the invariants check; step 10c/12 in the `91__full_pipeline` fallback.
 
 ---
 
@@ -781,8 +776,10 @@ reconcile by construction.
 
 ## Run-log / observability — `main.config.pipeline_runs`
 
-`91__full_pipeline` persists per-run telemetry so freshness and coverage are queryable over
-time, not just printed once. At the end of each run it writes:
+The pipeline persists per-run telemetry so freshness and coverage are queryable over time, not
+just printed once. In the production 9-task job every task MERGEs its own rows under a shared
+`run_id` (published by `pipeline_pre22`, relayed task to task via `dbutils.jobs.taskValues`);
+the `91__full_pipeline` fallback writes the same tables. Each run writes:
 
 - **`pipeline_runs`** — one row per step (`run_id`, `run_started_at`, `step`, `minutes`,
   `status` ∈ `ok`/`failed`/`skipped`, `rows_written`), MERGE-keyed on `(run_id, step)`.
@@ -862,7 +859,10 @@ All annual pages filter `period_type = 'FY'` in their queries. The quarterly pag
 
 ## Pipeline parameters
 
-The full pipeline (`91__full_pipeline`) accepts Databricks Job parameters at runtime:
+The production job accepts these parameters at runtime; each is read by the task that needs it
+(`tickers_override` by `pipeline_pre22` and `forecasting`, `rebuild_config`/`force_full_refresh`
+by `pipeline_pre22`, `run_optimization` by `delta_maintenance`). The `91__full_pipeline` fallback
+accepts the same four:
 
 | Parameter | Default | Description |
 |---|---|---|
@@ -880,8 +880,9 @@ Example:
 
 ## Pipeline observability
 
-`91__full_pipeline` times every step as it runs and persists the result so freshness, coverage,
-and per-step cost are queryable over time — not just printed once into the Job log.
+Every step is timed as it runs and the result persisted, so freshness, coverage, and per-step
+cost are queryable over time — not just printed once into the Job log. (Described below for the
+`91__full_pipeline` notebook; the production job's task notebooks `91a`–`91j` use the same helper.)
 
 ### Per-step wall-clock timing
 
