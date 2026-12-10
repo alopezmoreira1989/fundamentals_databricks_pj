@@ -108,7 +108,7 @@ def _record_step(name, t0, status="ok"):
 # MAGIC - `tickers_override`: comma-separated ticker list (overrides `main.config.tickers`)
 # MAGIC - `run_optimization`: `true` to run OPTIMIZE + VACUUM at the end
 # MAGIC - `force_full_refresh`: `true` to re-ingest ALL tickers ignoring the
-# MAGIC   3-day freshness guard in `11__fetch_sec_xbrl` (use this for a backfill
+# MAGIC   7-day freshness guard in `11__fetch_sec_xbrl` (use this for a backfill
 # MAGIC   after a logic change in ingest/merge)
 # MAGIC
 # MAGIC > The ticker universe (`main.config.tickers`) is maintained manually with
