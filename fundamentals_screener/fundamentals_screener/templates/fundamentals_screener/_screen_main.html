@@ -23,6 +23,14 @@ inherited across {% include %} boundaries.
           then screen on any derived metric — margins, returns, leverage, valuation multiples,
           and more — sorted and displayed exactly the way you want.
         </p>
+        {% if data_freshness %}
+          {# Upstream build time from dashboard_meta.json — see services.data_freshness(). #}
+          <p class="scr-freshness{% if data_freshness.is_stale %} is-stale{% endif %}">
+            <span class="scr-freshness-dot" aria-hidden="true"></span>
+            Last data from <time datetime="{{ data_freshness.iso }}">{{ data_freshness.display }}</time>
+            {% if data_freshness.is_stale %}<span class="scr-freshness-flag">&middot; stale</span>{% endif %}
+          </p>
+        {% endif %}
       </div>
     </div>
     <div id="scr-sector-distribution">

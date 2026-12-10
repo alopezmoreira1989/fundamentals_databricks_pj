@@ -15,11 +15,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fundamentals_pipeline.forecasting import TARGET_METRICS as _FORECAST_TARGET_METRICS
 
 from . import detail_currency
+from .data_source import get_meta as load_meta
 from .dtos import (
     BenchmarkContext,
     CompanyDetail,
@@ -78,6 +80,54 @@ _HEADLINE: tuple[tuple[str, str, str], ...] = (
 #   "Valuation"       — the price multiples/yields (P/E, P/B, …) → surfaced in the Valuation tab.
 _INTRINSIC_CATEGORY = "Intrinsic Value"
 _VALUATION_CATEGORY = "Valuation"
+
+
+# ── data freshness ──────────────────────────────────────────────────────────────────────────
+
+# The upstream pipeline publishes once a day (~07:00 UTC start, ~1h+ runtime), so anything older
+# than two days means at least one daily publish was missed — not just "today's run is still in
+# progress". Motivated by a real incident: the scheduled Databricks job silently stopped after
+# 2026-08-31 and the site kept serving August data until 2026-12 with nothing on the page saying so.
+STALE_AFTER = timedelta(hours=48)
+
+# Locale-independent month names (strftime's %b follows the process locale, and this app has
+# already been burned by locale-sensitive formatting once — see views.screen()'s `:,` comment).
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+@dataclass(frozen=True)
+class DataFreshness:
+    built_at: datetime  # tz-aware, UTC
+    display: str  # e.g. "8 Dec 2026, 08:13 UTC"
+    iso: str  # machine-readable, for <time datetime="...">
+    is_stale: bool
+
+
+def data_freshness(now: datetime | None = None) -> DataFreshness | None:
+    """When the cached data was built upstream, from ``dashboard_meta.json``'s
+    ``build_timestamp``. ``None`` if the meta file isn't cached yet or carries no usable
+    timestamp — the page then just omits the marker instead of erroring."""
+    try:
+        raw = load_meta().get("build_timestamp")
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        # fromisoformat() only accepts a trailing "Z" from Python 3.11; this package's floor is 3.9.
+        built_at = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if built_at.tzinfo is None:
+        built_at = built_at.replace(tzinfo=timezone.utc)
+    built_at = built_at.astimezone(timezone.utc)
+    now = now or datetime.now(timezone.utc)
+    return DataFreshness(
+        built_at=built_at,
+        display=f"{built_at.day} {_MONTHS[built_at.month - 1]} {built_at.year}, {built_at:%H:%M} UTC",
+        iso=built_at.isoformat(),
+        is_stale=(now - built_at) > STALE_AFTER,
+    )
 
 
 # ── company detail ──────────────────────────────────────────────────────────────────────

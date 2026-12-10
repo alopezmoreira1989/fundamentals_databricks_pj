@@ -562,6 +562,7 @@ def screen(request: HttpRequest) -> HttpResponse:
             "sector_rows": sector_rows,
             "sector_total": sector_total,
             "sector_total_display": sector_total_display,
+            "data_freshness": services.data_freshness(),
             "cols": cols,
             "cols_customized": cols_customized,
             "sort_key": sort_key,
