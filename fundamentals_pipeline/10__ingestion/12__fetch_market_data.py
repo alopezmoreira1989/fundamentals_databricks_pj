@@ -135,7 +135,13 @@ def _assert_safe_full_overwrite(table_name: str) -> None:
 # parallelism is kept conservative to avoid Yahoo throttling.
 BATCH_SIZE     = 60      # tickers per yf.download call
 BATCH_WORKERS  = 2       # concurrent batches (yf threads internally on top of this)
-STALENESS_DAYS = 7       # incremental: a ticker whose latest stored date is within this is fresh
+# incremental: a ticker whose latest stored date is within this is fresh (skipped). 1, not 7:
+# the job runs daily (~07:00 UTC) and each run should pick up the previous session's close —
+# at 7, a run that filled prices up to day D made every run for the next week skip all tickers,
+# so prices effectively refreshed weekly (seen 2026-12: nothing after 12-04 despite daily runs
+# through 12-08). Also governs FX (below), which must stay as fresh as prices for the TTM
+# currency alignment in 23. Weekend/holiday runs just refetch a few days with nothing new.
+STALENESS_DAYS = 1
 INCR_BUFFER_DAYS = 7     # incremental: refetch from (max stored date − buffer) to fill the gap
 
 # Benchmark tickers priced into market_prices_daily for the backtester (70__backtest/71). They are
@@ -547,6 +553,10 @@ if _splits_full:
     _split_frames = _run_splits_fetch(PRICE_UNIVERSE, period="max", label="full-history")
 else:
     _split_cutoff = date.today() - timedelta(days=STALENESS_DAYS + INCR_BUFFER_DAYS)
+    # After a multi-day outage (the scheduler skipped Sep–Nov 2026) a today-relative window would
+    # miss splits that happened during the gap — reach back at least as far as the price gap-fill.
+    if incr_start is not None:
+        _split_cutoff = min(_split_cutoff, incr_start)
     _split_frames = _run_splits_fetch(PRICE_UNIVERSE, start=_split_cutoff, label="recent-window")
 
 _splits_schema = StructType([

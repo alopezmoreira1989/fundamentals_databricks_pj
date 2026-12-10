@@ -507,6 +507,12 @@ Databricks analytical pipeline that ingests SEC EDGAR XBRL filings (10-K/10-Q) f
 - **Plan before editing notebooks or pipeline `.py` files.** They are stateful and side-effecting (writes to Delta tables, calls SEC/yfinance APIs). Outline the change first, then implement.
 - **Flag Databricks-only assumptions** explicitly when proposing changes (uses `dbutils`, `%run`, `spark`, Unity Catalog three-part names, etc.) so the user knows what will break locally.
 - **Run via the "Financial Analysis Pipeline" Databricks Job** (job_id `736091313212283`, daily 08:00 Europe/Madrid) — a 9-task multi-task DAG, NOT `91__full_pipeline.py` directly (see "Multi-task pipeline orchestration" below). `tickers_override` is registered per-task by whichever notebooks need it (`91a__pipeline_pre22`, `91f__forecasting`); `run_optimization` (gates `93__delta_maintenance`) by `91j__delta_maintenance`; `rebuild_config`/`force_full_refresh` by `91a__pipeline_pre22`. `91__full_pipeline.py` remains as a single-notebook manual fallback taking the same 4 params. Local smoke test for Databricks Connect credentials is `test_connection.py` (gitignored).
+- **The Databricks scheduler can silently stop starting runs** on this Free Edition workspace —
+  no skipped/failed run, no email, nothing in run history (2026-08-31 → 2026-12-04, again
+  2026-12-09/10). `.github/workflows/pipeline-watchdog.yml` (daily 10:15 UTC) starts a run via
+  `run-now` if none started in the last 20h, as the `gh-actions-repo-sync` service principal
+  (which holds `CAN_MANAGE_RUN` on the job, granted outside `databricks.yml`). The screener hero's
+  "Last data from … · stale" marker is the user-visible signal if both fail.
 - **Branch discipline: `main` is the single source of truth.** GitHub `main` is the production source and feeds the read-only Databricks Repo mirror (see *Sync GitHub → Databricks Repo* below). Do feature work on `dev_alm`, validate, then merge to `main` via the normal PR flow. **Never force-push `main`** — it triggers the sync and is the production source.
 
 ## Multi-task pipeline orchestration

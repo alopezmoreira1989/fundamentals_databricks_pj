@@ -1,0 +1,80 @@
+name: Pipeline watchdog
+
+# Backstop for the Databricks scheduler. The "Financial Analysis Pipeline" job (id below) is
+# scheduled daily at 08:00 Europe/Madrid, but on this Free Edition workspace the scheduler has
+# silently stopped starting runs more than once — no skipped/failed run, no email, nothing in
+# the job's run history (2026-08-31 → 2026-12-04, and again 2026-12-09/10). The site then
+# served months-old data with no indication.
+#
+# Each day, a few hours after the scheduled start, this checks whether the job has started at
+# all in the last WINDOW_HOURS (any trigger: scheduled, manual, or a previous watchdog run) or
+# is running right now. If not, it starts a run via run-now. It never cancels, retries or
+# repairs a run that DID start — a failed run already emails the owner.
+#
+# Auth: the same OAuth M2M service principal (gh-actions-repo-sync) and secrets that
+# sync-databricks.yml uses. It holds CAN_MANAGE_RUN on the job (granted 2026-12-10, outside
+# databricks.yml — the bundle doesn't manage job permissions, so a deploy won't reset it).
+#
+# Note: GitHub disables scheduled workflows in a repo with no activity for 60 days; if this
+# repo goes quiet that long, re-enable it from the Actions tab.
+
+on:
+  schedule:
+    # 10:15 UTC — ~3h after the scheduled start (07:00 UTC in winter, 06:00 UTC in summer).
+    - cron: "15 10 * * *"
+  workflow_dispatch:
+
+env:
+  JOB_ID: "736091313212283"
+  WINDOW_HOURS: "20"
+
+jobs:
+  watchdog:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Start the pipeline if the scheduler didn't
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
+          DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+
+          RESP=$(curl -s -X POST "${DATABRICKS_HOST}/oidc/v1/token" \
+            -d "grant_type=client_credentials&client_id=${DATABRICKS_CLIENT_ID}&client_secret=${DATABRICKS_CLIENT_SECRET}&scope=all-apis")
+          TOKEN=$(echo "$RESP" | jq -r '.access_token // empty')
+          if [ -z "$TOKEN" ]; then
+            echo "::error::OAuth token exchange failed: $RESP"; exit 1
+          fi
+
+          api() {  # api METHOD PATH [JSON_BODY] -> body; fails the step on HTTP >= 400
+            local args=(-s -w "\n%{http_code}" -X "$1" "${DATABRICKS_HOST}$2"
+                        -H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/json")
+            if [ -n "${3:-}" ]; then args+=(-d "$3"); fi
+            local out code
+            out=$(curl "${args[@]}")
+            code=$(echo "$out" | tail -1)
+            if [ "$code" -ge 400 ]; then
+              # stderr: stdout is captured by the caller's $(...) | jq
+              echo "::error::$1 $2 -> HTTP $code: $(echo "$out" | sed '$d')" >&2; return 1
+            fi
+            echo "$out" | sed '$d'
+          }
+
+          SINCE_MS=$(( ($(date +%s) - WINDOW_HOURS * 3600) * 1000 ))
+          RECENT=$(api GET "/api/2.1/jobs/runs/list?job_id=${JOB_ID}&start_time_from=${SINCE_MS}&limit=25" \
+            | jq '[.runs // [] | .[]] | length')
+          ACTIVE=$(api GET "/api/2.1/jobs/runs/list?job_id=${JOB_ID}&active_only=true&limit=25" \
+            | jq '[.runs // [] | .[]] | length')
+          echo "Runs started in the last ${WINDOW_HOURS}h: ${RECENT}; active now: ${ACTIVE}"
+
+          if [ "$RECENT" -gt 0 ] || [ "$ACTIVE" -gt 0 ]; then
+            echo "Scheduler is healthy — nothing to do."
+            echo "✅ Pipeline started on schedule (${RECENT} run(s) in the last ${WINDOW_HOURS}h)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          RUN_ID=$(api POST "/api/2.1/jobs/run-now" "{\"job_id\": ${JOB_ID}}" | jq -r '.run_id')
+          MSG="Databricks scheduler did not start job ${JOB_ID} in the last ${WINDOW_HOURS}h; started run ${RUN_ID} via run-now."
+          echo "::warning::${MSG}"
+          echo "⚠️ ${MSG} ${DATABRICKS_HOST}/jobs/${JOB_ID}/runs/${RUN_ID}" >> "$GITHUB_STEP_SUMMARY"
