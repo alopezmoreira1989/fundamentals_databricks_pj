@@ -19,12 +19,15 @@
 # `databricks jobs get 736091313212283` against this file's `resources.jobs.financial_analysis_pipeline`
 # should show no drift at the time this was written.
 #
-# NOT YET DEPLOYED. Writing this file is a pure, git-revertable, zero-side-effect change —
-# it does not touch the live Job. `databricks bundle deploy` is a separate, explicit action
-# with real infra consequences and needs its own go-ahead before being run for the first
-# time.
+# DEPLOYED: the live Job is bound to this bundle (it shows "Managed by Declarative Automation
+# Bundles" and is UI_LOCKED). Editing this file still does nothing to the live Job until someone
+# runs `databricks bundle deploy -t prod` — an explicit action with real infra consequences.
+# Deploy only from an up-to-date `main` checkout: `bundle.git.branch` below makes the CLI refuse
+# any other branch (it records the deploying branch/commit on the Job page — a deploy from
+# `dev_alm` once left it reading "Bundle branch dev_alm" even though notebooks always run from
+# the `main` mirror). Run `databricks bundle validate -t prod` (read-only) first.
 #
-# Adopting the existing Job (required before the first `bundle deploy`, one-time): a bundle
+# Adopting the existing Job (one-time, already done — kept for disaster recovery): a bundle
 # resource with no prior binding CREATES A NEW JOB on first deploy rather than taking over
 # job_id 736091313212283 — that would leave the real one (with its run history, its
 # schedule, and the one Databricks Repair-Run history that already proved the DAG works)
@@ -35,6 +38,10 @@
 
 bundle:
   name: fundamentals_databricks_pj
+  # Deploy only from `main` (production mode rejects a mismatched local branch). Notebook code
+  # always comes from the `main` mirror regardless; this keeps the Job's settings in lockstep too.
+  git:
+    branch: main
 
 variables:
   notebook_root:
