@@ -102,7 +102,13 @@ else:
         FORCE_FULL_REFRESH = dbutils.widgets.get("force_full_refresh").strip().lower() == "true"
     except Exception:
         FORCE_FULL_REFRESH = False
-STALENESS_DAYS     = 3
+# A ticker scraped within this many days is skipped. 7, not 3: a full SEC re-download roughly
+# doubles a run (~75 min vs ~38 min), and at 3 that happened about twice a week. On this Free
+# Edition workspace the scheduler silently skipped the two days right after one of those long runs
+# (2026-12-09/10, possibly the fair-usage quota). New 10-K/10-Q filings arrive mostly in quarterly
+# waves, so up to a week's delay before a new filing shows up is acceptable (owner's call, 2026-12-10).
+# force_full_refresh still refetches everything immediately.
+STALENESS_DAYS     = 7
 
 raw_full = f"{CATALOG}.{SCHEMA}.{RAW_TABLE}"
 

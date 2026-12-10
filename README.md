@@ -869,7 +869,7 @@ The full pipeline (`91__full_pipeline`) accepts Databricks Job parameters at run
 | `tickers_override` | *(empty)* | Comma-separated list of tickers — bypasses `main.config.tickers` (ingestion only; the export still publishes the full table) |
 | `run_optimization` | `false` | Run `93__delta_maintenance` (`OPTIMIZE + VACUUM`) at the end of the pipeline |
 | `rebuild_config` | `false` | Reserved — ticker rebuild must still be run manually via `02__tickers_master` |
-| `force_full_refresh` | `false` | Re-ingest ALL tickers, ignoring the 3-day freshness guard in `11__fetch_sec_xbrl` (use for a backfill after an ingest/merge logic change) |
+| `force_full_refresh` | `false` | Re-ingest ALL tickers, ignoring the 7-day freshness guard in `11__fetch_sec_xbrl` (use for a backfill after an ingest/merge logic change) |
 
 Example:
 ```json
