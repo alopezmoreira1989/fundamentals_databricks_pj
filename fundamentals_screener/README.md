@@ -90,9 +90,16 @@ This package ships `manage.py sync_fundamentals_data` — run it from a cron job
 the upstream pipeline's own publish cadence):
 
 ```bash
-python manage.py sync_fundamentals_data          # download only what's missing
-python manage.py sync_fundamentals_data --force  # re-download everything
+python manage.py sync_fundamentals_data          # re-download everything if the release is newer
+python manage.py sync_fundamentals_data --force  # re-download everything unconditionally
 ```
+
+The plain form fetches the small `dashboard_meta.json` first and re-downloads every artifact
+when its `build_timestamp` differs from the cached copy (missing files are always fetched), so
+a daily cron with no flags is enough to track the daily upstream publish. Files are replaced
+atomically, and the meta is written last, so a sync interrupted partway is retried in full on
+the next run. (Before 0.20.1 the plain form only fetched *missing* files and never refreshed
+existing ones — a host running it from cron without `--force` kept serving old data.)
 
 It downloads the 6 `dashboard_*.parquet` files + `dashboard_meta.json` from the upstream
 repo's GitHub Release `latest` into `FUNDAMENTALS_DATA_PATH`, then validates them against

@@ -14,6 +14,7 @@ Django settings are touched (this package's suite runs with no Django configurat
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -70,3 +71,95 @@ def test_sync_skips_a_missing_artifact_but_still_downloads_the_rest(isolated, mo
     assert "dashboard_data.parquet" in updated
     assert not (isolated / "dashboard_filings.parquet").exists()
     assert (isolated / "dashboard_data.parquet").exists()
+
+
+# ── refresh when the release is newer (plain/cron form, no --force) ──────────────────────────
+# Before 0.20.1 the plain form only fetched MISSING files, so a cron without --force never
+# refreshed anything and the site served months-old data (2026-12).
+
+_ARTIFACTS = [f"{name}.parquet" for name in data_source.ARTIFACT_NAMES]
+
+
+def _meta(ts):
+    return json.dumps({"build_timestamp": ts, "tickers": []}).encode("utf-8")
+
+
+def _seed(directory, ts="2026-12-01T00:00:00+00:00", content=b"old"):
+    for f in _ARTIFACTS:
+        (directory / f).write_bytes(content)
+    (directory / data_source.META_FILE).write_bytes(_meta(ts))
+
+
+def _release(meta_bytes, fail_on=None):
+    calls = []
+
+    def _get(url, **kw):
+        name = url.rsplit("/", 1)[-1]
+        calls.append(name)
+        if name == data_source.META_FILE:
+            return _Resp(404) if meta_bytes is None else _Resp(200, meta_bytes)
+        if fail_on and fail_on in name:
+            return _Resp(500)
+        return _Resp(200, b"new")
+
+    return _get, calls
+
+
+def test_newer_release_redownloads_everything_and_meta(isolated, monkeypatch):
+    _seed(isolated)
+    get, _ = _release(_meta("2026-12-08T08:13:35+00:00"))
+    monkeypatch.setattr(data_source.requests, "get", get)
+
+    updated = data_source.sync()
+
+    assert set(updated) == set(_ARTIFACTS) | {data_source.META_FILE}
+    assert all((isolated / f).read_bytes() == b"new" for f in _ARTIFACTS)
+    assert json.loads((isolated / data_source.META_FILE).read_text())["build_timestamp"] == "2026-12-08T08:13:35+00:00"
+    assert not list(isolated.glob("*.tmp"))
+
+
+def test_same_build_timestamp_downloads_only_the_meta(isolated, monkeypatch):
+    _seed(isolated)
+    get, calls = _release(_meta("2026-12-01T00:00:00+00:00"))
+    monkeypatch.setattr(data_source.requests, "get", get)
+
+    assert data_source.sync() == []
+    assert calls == [data_source.META_FILE]
+    assert all((isolated / f).read_bytes() == b"old" for f in _ARTIFACTS)
+
+
+def test_same_build_timestamp_still_fetches_a_missing_artifact(isolated, monkeypatch):
+    _seed(isolated)
+    (isolated / _ARTIFACTS[0]).unlink()
+    get, _ = _release(_meta("2026-12-01T00:00:00+00:00"))
+    monkeypatch.setattr(data_source.requests, "get", get)
+
+    assert data_source.sync() == [_ARTIFACTS[0]]
+
+
+def test_release_meta_unavailable_leaves_cache_untouched(isolated, monkeypatch):
+    # e.g. the `latest` release regressed to a draft: every asset URL 404s.
+    _seed(isolated)
+    get, _ = _release(None)
+    monkeypatch.setattr(data_source.requests, "get", get)
+
+    assert data_source.sync() == []
+    assert all((isolated / f).read_bytes() == b"old" for f in _ARTIFACTS)
+    assert json.loads((isolated / data_source.META_FILE).read_text())["build_timestamp"] == "2026-12-01T00:00:00+00:00"
+
+
+def test_failed_artifact_keeps_old_meta_so_next_run_retries(isolated, monkeypatch):
+    _seed(isolated)
+    get, _ = _release(_meta("2026-12-08T08:13:35+00:00"), fail_on=data_source.ARTIFACT_NAMES[-1])
+    monkeypatch.setattr(data_source.requests, "get", get)
+
+    with pytest.raises(data_source.requests.exceptions.HTTPError):
+        data_source.sync()
+    assert json.loads((isolated / data_source.META_FILE).read_text())["build_timestamp"] == "2026-12-01T00:00:00+00:00"
+
+
+def test_empty_cache_downloads_everything(isolated, monkeypatch):
+    get, _ = _release(_meta("2026-12-08T08:13:35+00:00"))
+    monkeypatch.setattr(data_source.requests, "get", get)
+
+    assert set(data_source.sync()) == set(_ARTIFACTS) | {data_source.META_FILE}

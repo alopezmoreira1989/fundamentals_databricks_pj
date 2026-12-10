@@ -17,6 +17,7 @@ disk, no network on the request path at all.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -53,17 +54,52 @@ def _download(filename: str, dest: Path) -> bool:
     and an unconditional ``raise_for_status()`` crashed the whole cron sync over one missing
     optional file). Any other HTTP/network error still raises — only "not published yet" is
     expected and safe to skip."""
+    content = _fetch(filename)
+    if content is None:
+        return False
+    _write_atomic(dest, content)
+    return True
+
+
+def _fetch(filename: str) -> bytes | None:
+    """GET one release asset's bytes; ``None`` on 404 (see ``_download``), raise otherwise."""
     response = requests.get(f"{RELEASE_BASE_URL}/{filename}", timeout=60)
     if response.status_code == 404:
-        return False
+        return None
     response.raise_for_status()
-    dest.write_bytes(response.content)
-    return True
+    return response.content
+
+
+def _write_atomic(dest: Path, content: bytes) -> None:
+    """Write to a sibling temp file, then rename over ``dest`` — a request reading ``dest``
+    mid-sync sees either the old file or the new one, never a half-written parquet."""
+    tmp = dest.with_name(dest.name + ".tmp")
+    tmp.write_bytes(content)
+    os.replace(tmp, dest)
+
+
+def _build_timestamp(meta_bytes: bytes | None) -> str | None:
+    if not meta_bytes:
+        return None
+    try:
+        value = json.loads(meta_bytes.decode("utf-8")).get("build_timestamp")
+    except (ValueError, AttributeError):
+        return None
+    return value if isinstance(value, str) else None
 
 
 def sync(force: bool = False) -> list[str]:
     """Download the latest artifacts to ``FUNDAMENTALS_DATA_PATH``. Returns the filenames
-    updated (empty list ⇒ everything was already cached and ``force`` was not set).
+    updated (empty list ⇒ already in sync with the release).
+
+    Refresh rule (without ``force``): the small meta JSON is always fetched, and if its
+    ``build_timestamp`` differs from the cached meta's, EVERY artifact is re-downloaded — the
+    release republishes the same filenames in place under the moving ``latest`` tag, so
+    "file already exists" says nothing about freshness. Before this, the plain (cron) form only
+    fetched MISSING files and never refreshed anything; the site only got new data when a deploy
+    ran ``--force``, and served stale data for months (2026-12). Missing files are still always
+    fetched. The meta is written LAST, only after every artifact succeeded, so a sync that dies
+    partway leaves the old timestamp behind and the next cron run retries the whole set.
 
     ``dashboard_filings.parquet`` (the Filings tab's SEC 10-K/10-Q list — see
     ``fundamentals_pipeline/artifacts.py``) downloads here like every other artifact, since
@@ -76,13 +112,22 @@ def sync(force: bool = False) -> list[str]:
     own docstring for the follow-up incident this function's 404-tolerance fixes.
     """
     directory = data_dir()
-    filenames = [f"{name}.parquet" for name in ARTIFACT_NAMES] + [META_FILE]
+    meta_dest = directory / META_FILE
+    remote_meta = _fetch(META_FILE)
+    local_meta = meta_dest.read_bytes() if meta_dest.exists() else None
+    refresh_all = force or (
+        remote_meta is not None and _build_timestamp(remote_meta) != _build_timestamp(local_meta)
+    )
+
     updated = []
-    for filename in filenames:
+    for filename in [f"{name}.parquet" for name in ARTIFACT_NAMES]:
         dest = directory / filename
-        if force or not dest.exists():
+        if refresh_all or not dest.exists():
             if _download(filename, dest):
                 updated.append(filename)
+    if remote_meta is not None and (refresh_all or local_meta is None):
+        _write_atomic(meta_dest, remote_meta)
+        updated.append(META_FILE)
     return updated
 
 
