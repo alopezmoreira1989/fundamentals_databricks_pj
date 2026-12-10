@@ -95,13 +95,11 @@ flowchart LR
     eu --> raw
     yf --> px & spl & fx
     raw --> fin
-    px --> cap
-    fx --> cap
-    fin --> met
-    cap --> met
+    px & fx --> cap
+    fin & cap --> met
     met --> iv & bt & fc
-    px --> bt
-    met & iv & bt & fc & px & fx --> rel
+    GOLD --> rel
+    px & fx -.-> rel
     rel --> dj & st
 ```
 
