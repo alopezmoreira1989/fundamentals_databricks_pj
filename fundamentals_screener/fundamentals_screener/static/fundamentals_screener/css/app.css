@@ -302,6 +302,24 @@ body.fs-app { font-family: var(--sans); background: var(--bg); color: var(--ink)
   font-weight: 500; font-size: 26px; letter-spacing: -.01em; margin: 6px 0 0; color: var(--ink);
 }
 .fs-app .nn-sub { color: var(--ink-2); font-size: .92rem; max-width: 560px; margin-top: 8px; line-height: 1.5; }
+/* "Last data from …" marker under the General Screener intro — see services.data_freshness().
+   Mono like the app's other small labels; turns orange (+ a "stale" flag) once the upstream
+   build is older than STALE_AFTER, so a stalled pipeline is visible on the page itself. */
+/* Plain inline text, NOT flex: as a flex container every text run becomes its own flex item and
+   each wraps in its own narrow column (confirmed in a headless render). */
+.fs-app .scr-freshness {
+  margin: 12px 0 0; font-family: var(--mono); font-size: .72rem; color: var(--ink-3);
+}
+.fs-app .scr-freshness time { color: var(--ink-2); white-space: nowrap; }
+.fs-app .scr-freshness-dot {
+  display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px;
+  vertical-align: 1px; background: var(--positive);
+}
+.fs-app .scr-freshness.is-stale,
+.fs-app .scr-freshness.is-stale time,
+.fs-app .scr-freshness-flag { color: var(--orange); }
+.fs-app .scr-freshness.is-stale .scr-freshness-dot { background: var(--orange); }
+.fs-app .scr-freshness-flag { text-transform: uppercase; letter-spacing: .12em; }
 .fs-app .nn-stats { display: flex; gap: 36px; flex-shrink: 0; }
 .fs-app .nn-stat { text-align: right; }
 .fs-app .nn-stat .v {
