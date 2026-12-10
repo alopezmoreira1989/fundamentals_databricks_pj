@@ -13,7 +13,8 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument(
             '--force', action='store_true',
-            help='Re-download every artifact even if already cached.',
+            help='Re-download every artifact even if the cached build_timestamp already matches '
+                 'the release (without it, everything is re-downloaded only when the release is newer).',
         )
 
     def handle(self, *args, **options):
