@@ -1,8 +1,8 @@
-"""Fetches and caches the daily fundamentals data export from fundamentals_databricks_pj.
+"""Fetches and caches the fundamentals data export from fundamentals_databricks_pj.
 
 That pipeline publishes one parquet artifact per ``fundamentals_pipeline.artifacts.
 ARTIFACT_NAMES`` entry + a meta JSON to a GitHub Release tagged "latest" (a moving tag,
-republished daily). This module downloads and caches them locally under
+republished on every pipeline run). This module downloads and caches them locally under
 ``FUNDAMENTALS_DATA_PATH``, validated against the ``fundamentals_pipeline`` schema contract
 — it never queries Databricks or the pipeline repo directly.
 

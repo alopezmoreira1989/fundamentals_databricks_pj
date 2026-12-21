@@ -5,7 +5,7 @@
 A production-style data pipeline on **Databricks** that turns raw SEC EDGAR XBRL filings and Yahoo
 Finance market data for **~2,600 US and Canadian companies** into clean financial statements,
 139 derived metrics, intrinsic-value estimates, a no-look-ahead backtest and ML scenario forecasts.
-It runs every day as a **9-task Databricks Job** and publishes schema-checked artifacts that power
+It runs every week as a **9-task Databricks Job** and publishes schema-checked artifacts that power
 a live stock screener.
 
 **Live app → [alopezm.xyz/apps/screener](https://alopezm.xyz/apps/screener/)** · lightweight
@@ -21,7 +21,7 @@ seconds to wake up)
 | **Sources** | SEC EDGAR XBRL API (10-K, 10-Q, 40-F) · Yahoo Finance (daily prices, splits, FX) · ESMA FIRDS + ESEF filings (8-issuer European pilot) |
 | **Published data** | 2,640 companies · ~1.36M statement facts (FY2010 onward) · ~1.5M values across 139 derived metrics · ~5.8M daily prices |
 | **Platform** | Databricks (serverless) · Unity Catalog · Delta Lake · PySpark · pandas/pyarrow |
-| **Orchestration** | Databricks Jobs — 9-task DAG, daily, defined as code with Declarative Automation Bundles ([`databricks.yml`](databricks.yml)) |
+| **Orchestration** | Databricks Jobs — 9-task DAG, weekly, defined as code with Declarative Automation Bundles ([`databricks.yml`](databricks.yml)) |
 | **Data quality** | 700+ pytest tests · schema contracts on every published artifact · in-pipeline invariant, coverage and split-adjustment checks · reconciliation against each filer's own XBRL presentation linkbase |
 | **Delivery** | GitHub Actions CI · GitHub → Databricks sync via a service principal · versioned releases · automated deploy of the Django screener |
 
@@ -107,7 +107,7 @@ All tables live in Unity Catalog under `main.financials` (data) and `main.config
 concept/metric hierarchies, run log). The apps never touch Databricks: they read the published
 parquet artifacts, so the live site costs no compute.
 
-### The daily job
+### The weekly job
 
 ```mermaid
 flowchart LR
@@ -126,14 +126,14 @@ flowchart LR
 ```
 
 Each box is a Databricks Job task running the notebooks in
-[`fundamentals_pipeline/90__pipelines/`](fundamentals_pipeline/90__pipelines/) (`91a`–`91j`). A
-normal run takes about 40 minutes; about once a week, when every ticker's SEC data is refreshed, it
-takes about 75. The job's topology, schedule and notifications are source-controlled in
+[`fundamentals_pipeline/90__pipelines/`](fundamentals_pipeline/90__pipelines/) (`91a`–`91j`). The
+weekly run refreshes every ticker's SEC data and takes about 75 minutes; an extra run within a few
+days skips that and takes about 40. The job's topology, schedule and notifications are source-controlled in
 [`databricks.yml`](databricks.yml) and deployed only from `main`.
 
 ## Incidents and what changed because of them
 
-Real failures from running this daily, and the engineering response to each:
+Real failures from running this in production, and the engineering response to each:
 
 1. **A 2.5-hour single-notebook pipeline.** The whole pipeline originally ran as one notebook, so a
    transient Spark executor loss in the metrics step forced a full 2.5–3 hour rerun. I split it
@@ -149,8 +149,8 @@ Real failures from running this daily, and the engineering response to each:
    "unpaused", yet no runs started for three months — no failure, no email — and the site kept
    serving stale data. Fixes: a GitHub Actions watchdog
    ([`pipeline-watchdog.yml`](.github/workflows/pipeline-watchdog.yml)) that starts the job if it
-   hasn't run in 20 hours; a "Last data from … · stale" marker on the live site; daily (not
-   weekly) price refreshes; and an app-side sync that re-downloads data whenever the release is
+   is overdue; a "Last data from … · stale" marker on the live site;
+   and an app-side sync that re-downloads data whenever the release is
    newer.
 
 ## Scope and limitations
@@ -161,7 +161,8 @@ Real failures from running this daily, and the engineering response to each:
   risk wrong numbers, the gap is documented in
   [`docs/`](docs/) (Phase 4–6 write-ups).
 - **Runs on Databricks Free Edition**, so compute is capped by an undisclosed fair-usage quota;
-  ingestion windows are tuned to keep a daily run around 40 minutes.
+  after a week of daily runs in December 2026 Databricks blocked new
+  runs for the workspace, so the job now runs weekly (Mondays).
 - **No Spark-level CI.** The pure-Python logic is unit-tested in CI; notebooks are validated by the
   in-pipeline checks and by runs on Databricks.
 
@@ -867,7 +868,7 @@ accepts the same four:
 | `tickers_override` | *(empty)* | Comma-separated list of tickers — bypasses `main.config.tickers` (ingestion only; the export still publishes the full table) |
 | `run_optimization` | `false` | Run `93__delta_maintenance` (`OPTIMIZE + VACUUM`) at the end of the pipeline |
 | `rebuild_config` | `false` | Reserved — ticker rebuild must still be run manually via `02__tickers_master` |
-| `force_full_refresh` | `false` | Re-ingest ALL tickers, ignoring the 7-day freshness guard in `11__fetch_sec_xbrl` (use for a backfill after an ingest/merge logic change) |
+| `force_full_refresh` | `false` | Re-ingest ALL tickers, ignoring the 5-day freshness guard in `11__fetch_sec_xbrl` (use for a backfill after an ingest/merge logic change) |
 
 Example:
 ```json

@@ -102,13 +102,13 @@ else:
         FORCE_FULL_REFRESH = dbutils.widgets.get("force_full_refresh").strip().lower() == "true"
     except Exception:
         FORCE_FULL_REFRESH = False
-# A ticker scraped within this many days is skipped. 7, not 3: a full SEC re-download roughly
-# doubles a run (~75 min vs ~38 min), and at 3 that happened about twice a week. On this Free
-# Edition workspace the scheduler silently skipped the two days right after one of those long runs
-# (2026-12-09/10, possibly the fair-usage quota). New 10-K/10-Q filings arrive mostly in quarterly
-# waves, so up to a week's delay before a new filing shows up is acceptable (owner's call, 2026-12-10).
+# A ticker scraped within this many days is skipped. The job runs weekly (Mondays, see
+# databricks.yml), so this must stay safely BELOW 7: at exactly 7, tickers scraped minutes after
+# last Monday's start would still count as fresh and wait another week. 5 refreshes everything on
+# each scheduled run while an extra mid-week run stays cheap (~38 min vs ~75 min with a full SEC
+# re-download). Up to a week's delay before a new filing shows up is acceptable (owner's call).
 # force_full_refresh still refetches everything immediately.
-STALENESS_DAYS     = 7
+STALENESS_DAYS     = 5
 
 raw_full = f"{CATALOG}.{SCHEMA}.{RAW_TABLE}"
 
