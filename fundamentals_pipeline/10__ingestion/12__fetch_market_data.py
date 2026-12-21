@@ -136,10 +136,9 @@ def _assert_safe_full_overwrite(table_name: str) -> None:
 BATCH_SIZE     = 60      # tickers per yf.download call
 BATCH_WORKERS  = 2       # concurrent batches (yf threads internally on top of this)
 # incremental: a ticker whose latest stored date is within this is fresh (skipped). 1, not 7:
-# the job runs daily (~07:00 UTC) and each run should pick up the previous session's close —
-# at 7, a run that filled prices up to day D made every run for the next week skip all tickers,
-# so prices effectively refreshed weekly (seen 2026-12: nothing after 12-04 despite daily runs
-# through 12-08). Also governs FX (below), which must stay as fresh as prices for the TTM
+# every run (weekly, or an extra manual one) should pick up the latest session's close — at 7, a
+# run that filled prices up to day D made every run for the next week skip all tickers (seen
+# 2026-12: nothing after 12-04 despite runs through 12-08). Also governs FX (below), which must stay as fresh as prices for the TTM
 # currency alignment in 23. Weekend/holiday runs just refetch a few days with nothing new.
 STALENESS_DAYS = 1
 INCR_BUFFER_DAYS = 7     # incremental: refetch from (max stored date − buffer) to fill the gap

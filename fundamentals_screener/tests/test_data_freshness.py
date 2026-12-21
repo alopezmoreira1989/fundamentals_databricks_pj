@@ -50,6 +50,14 @@ def test_stale_once_older_than_threshold(monkeypatch):
     assert services.data_freshness(now=NOW).is_stale is True
 
 
+def test_weekly_publish_is_not_flagged_before_the_next_one_is_due(monkeypatch):
+    # Published Monday; the following Monday's run is still in progress.
+    _with_meta(monkeypatch, {"build_timestamp": "2026-12-07T08:15:00+00:00"})
+    assert services.data_freshness(now=datetime(2026, 12, 14, 9, 0, tzinfo=timezone.utc)).is_stale is False
+    # Two days after a missed Monday run it is flagged.
+    assert services.data_freshness(now=datetime(2026, 12, 16, 9, 0, tzinfo=timezone.utc)).is_stale is True
+
+
 def test_not_stale_exactly_at_threshold(monkeypatch):
     _with_meta(monkeypatch, {"build_timestamp": (NOW - services.STALE_AFTER).isoformat()})
     assert services.data_freshness(now=NOW).is_stale is False

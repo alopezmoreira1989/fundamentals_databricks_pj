@@ -72,7 +72,11 @@ resources:
         enabled: true
       performance_target: PERFORMANCE_OPTIMIZED
       schedule:
-        quartz_cron_expression: "22 0 8 * * ?"
+        # Mondays 08:00. Weekly, not daily: Free Edition blocked all new runs from 2026-12-15 after
+        # ~a week of daily ones (probably the usage quota). Three other settings assume this
+        # cadence — change them together: WINDOW_HOURS in .github/workflows/pipeline-watchdog.yml,
+        # STALENESS_DAYS in 11__fetch_sec_xbrl.py, STALE_AFTER in fundamentals_screener/services.py.
+        quartz_cron_expression: "22 0 8 ? * MON"
         timezone_id: Europe/Madrid
         pause_status: UNPAUSED
       email_notifications:

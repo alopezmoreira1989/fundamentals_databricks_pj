@@ -84,11 +84,11 @@ _VALUATION_CATEGORY = "Valuation"
 
 # ── data freshness ──────────────────────────────────────────────────────────────────────────
 
-# The upstream pipeline publishes once a day (~07:00 UTC start, ~1h+ runtime), so anything older
-# than two days means at least one daily publish was missed — not just "today's run is still in
-# progress". Motivated by a real incident: the scheduled Databricks job silently stopped after
+# The upstream pipeline publishes once a week (Mondays ~07:00 UTC start, ~1h+ runtime), so
+# anything older than eight days means a weekly publish was missed — not just "this week's run is
+# still in progress". Motivated by a real incident: the scheduled Databricks job silently stopped after
 # 2026-08-31 and the site kept serving August data until 2026-12 with nothing on the page saying so.
-STALE_AFTER = timedelta(hours=48)
+STALE_AFTER = timedelta(days=8)
 
 # Locale-independent month names (strftime's %b follows the process locale, and this app has
 # already been burned by locale-sensitive formatting once — see views.screen()'s `:,` comment).

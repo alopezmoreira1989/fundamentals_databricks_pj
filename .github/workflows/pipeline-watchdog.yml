@@ -1,15 +1,24 @@
 name: Pipeline watchdog
 
 # Backstop for the Databricks scheduler. The "Financial Analysis Pipeline" job (id below) is
-# scheduled daily at 08:00 Europe/Madrid, but on this Free Edition workspace the scheduler has
+# scheduled for Mondays 08:00 Europe/Madrid, but on this Free Edition workspace the scheduler has
 # silently stopped starting runs more than once — no skipped/failed run, no email, nothing in
 # the job's run history (2026-08-31 → 2026-12-04, and again 2026-12-09/10). The site then
 # served months-old data with no indication.
 #
-# Each day, a few hours after the scheduled start, this checks whether the job has started at
+# Each day this checks whether the job has started at
 # all in the last WINDOW_HOURS (any trigger: scheduled, manual, or a previous watchdog run) or
 # is running right now. If not, it starts a run via run-now. It never cancels, retries or
 # repairs a run that DID start — a failed run already emails the owner.
+#
+# WINDOW_HOURS must exceed the longest normal gap between runs — 169h, a week plus the autumn
+# clock change — because GitHub can start this check many hours late: with the old 20h window (daily
+# schedule), a check delayed 17h on 2026-12-12 missed that day's healthy run and started a
+# needless extra one. It must also stay below 171h, so Monday's own check catches a missed run.
+#
+# If Databricks itself is refusing new runs (FEATURE_DISABLED, "Triggering new runs ... is
+# currently disabled temporarily" — probably the Free Edition quota; first seen 2026-12-15), this
+# can only report it. It retries daily and starts the overdue run once the block lifts.
 #
 # Auth: the same OAuth M2M service principal (gh-actions-repo-sync) and secrets that
 # sync-databricks.yml uses. It holds CAN_MANAGE_RUN on the job (granted 2026-12-10, outside
@@ -20,13 +29,14 @@ name: Pipeline watchdog
 
 on:
   schedule:
+    # Daily, not just Mondays, so an overdue run is retried until it starts.
     # 10:15 UTC — ~3h after the scheduled start (07:00 UTC in winter, 06:00 UTC in summer).
     - cron: "15 10 * * *"
   workflow_dispatch:
 
 env:
   JOB_ID: "736091313212283"
-  WINDOW_HOURS: "20"
+  WINDOW_HOURS: "170"
 
 jobs:
   watchdog:
@@ -52,7 +62,7 @@ jobs:
                         -H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/json")
             if [ -n "${3:-}" ]; then args+=(-d "$3"); fi
             local out code
-            out=$(curl "${args[@]}")
+            out=$(curl "${args[@]}") || { echo "::error::$1 $2 -> curl failed" >&2; return 1; }
             code=$(echo "$out" | tail -1)
             if [ "$code" -ge 400 ]; then
               # stderr: stdout is captured by the caller's $(...) | jq
@@ -74,7 +84,15 @@ jobs:
             exit 0
           fi
 
-          RUN_ID=$(api POST "/api/2.1/jobs/run-now" "{\"job_id\": ${JOB_ID}}" | jq -r '.run_id')
+          if ! RUN=$(api POST "/api/2.1/jobs/run-now" "{\"job_id\": ${JOB_ID}}" 2>err.txt); then
+            if grep -q "FEATURE_DISABLED" err.txt; then
+              MSG="Databricks is blocking all new runs in this workspace (probably the Free Edition usage quota). The pipeline is overdue; nothing to fix here, this check retries daily."
+              echo "::error::${MSG}"
+              echo "⛔ ${MSG}" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            cat err.txt; exit 1
+          fi
+          RUN_ID=$(echo "$RUN" | jq -r '.run_id')
           MSG="Databricks scheduler did not start job ${JOB_ID} in the last ${WINDOW_HOURS}h; started run ${RUN_ID} via run-now."
           echo "::warning::${MSG}"
           echo "⚠️ ${MSG} ${DATABRICKS_HOST}/jobs/${JOB_ID}/runs/${RUN_ID}" >> "$GITHUB_STEP_SUMMARY"
